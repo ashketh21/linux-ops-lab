@@ -1,0 +1,10 @@
+# Install to: /etc/logrotate.d/sysops-health
+/var/log/sysops-health.log {
+    weekly
+    rotate 4
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0644 sysops sysops
+}

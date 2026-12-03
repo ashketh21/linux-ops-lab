@@ -1,0 +1,57 @@
+---
+- name: Cross-distro OS patching and safe reboot detection
+  hosts: all
+  become: true
+
+  tasks:
+    # ------------------------------------------------------------------
+    # Rocky Linux 9 (RHEL family)
+    # ------------------------------------------------------------------
+    - name: Upgrade all packages on Rocky Linux 9 (dnf)
+      ansible.builtin.dnf:
+        name: "*"
+        state: latest
+        update_cache: true
+      when: ansible_facts["os_family"] == "RedHat"
+      register: dnf_upgrade_result
+
+    - name: Check if reboot is required on Rocky Linux 9
+      ansible.builtin.command: needs-restarting -r
+      when: ansible_facts["os_family"] == "RedHat"
+      register: rhel_reboot_check
+      changed_when: false
+      failed_when: rhel_reboot_check.rc not in [0, 1]
+
+    # ------------------------------------------------------------------
+    # Ubuntu 24.04 LTS (Debian family)
+    # ------------------------------------------------------------------
+    - name: Update apt cache and upgrade packages on Ubuntu 24.04
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: safe
+      when: ansible_facts["os_family"] == "Debian"
+      register: apt_upgrade_result
+
+    - name: Check /var/run/reboot-required on Ubuntu 24.04
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      when: ansible_facts["os_family"] == "Debian"
+      register: ubuntu_reboot_file
+
+    # ------------------------------------------------------------------
+    # Unified Reboot Status Report (no automatic reboot for safety)
+    # ------------------------------------------------------------------
+    - name: Compute reboot_required flag
+      ansible.builtin.set_fact:
+        reboot_required: >-
+          {{
+            (ansible_facts['os_family'] == 'RedHat' and (rhel_reboot_check.rc | default(0)) == 1)
+            or
+            (ansible_facts['os_family'] == 'Debian' and (ubuntu_reboot_file.stat.exists | default(false)))
+          }}
+
+    - name: Report patching and reboot status
+      ansible.builtin.debug:
+        msg: >-
+          Host {{ inventory_hostname }} ({{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}):
+          REBOOT REQUIRED = {{ 'YES - schedule maintenance window' if reboot_required else 'NO' }}

@@ -1,0 +1,29 @@
+groups:
+  - name: linux-ops-alerts
+    rules:
+      - alert: InstanceDown
+        expr: up == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Instance {{ $labels.host }} ({{ $labels.instance }}) is down"
+          description: "Scrape target {{ $labels.instance }} (job {{ $labels.job }}) has been unreachable for more than 30 seconds."
+
+      - alert: HighCPUUsage
+        expr: (100 - (avg by (instance, host) (rate(node_cpu_seconds_total{mode="idle"}[1m])) * 100)) > 80
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage on {{ $labels.host }} ({{ $labels.instance }})"
+          description: "CPU utilization has exceeded 80% for 30s (current value: {{ $value | printf \"%.1f\" }}%)."
+
+      - alert: LowDiskSpace
+        expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}) * 100 < 20
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low disk space on {{ $labels.host }} ({{ $labels.mountpoint }})"
+          description: "Available disk space on {{ $labels.mountpoint }} is below 20% ({{ $value | printf \"%.1f\" }}% free)."

@@ -1,0 +1,208 @@
+---
+- name: Configure baseline Linux operations stack across Rocky Linux 9 and Ubuntu 24.04
+  hosts: all
+  become: true
+
+  vars:
+    node_exporter_ver: "{{ node_exporter_version | default('1.8.2') }}"
+    node_exporter_arch: "linux-amd64"
+    node_exporter_url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_ver }}/node_exporter-{{ node_exporter_ver }}.{{ node_exporter_arch }}.tar.gz"
+    node_exporter_bin: "/usr/local/bin/node_exporter"
+    lab_cidr: "{{ lab_subnet | default('192.168.56.0/24') }}"
+
+  tasks:
+    # ------------------------------------------------------------------
+    # 1. Baseline Packages (Cross-Distro: RedHat vs Debian)
+    # ------------------------------------------------------------------
+    - name: Enable EPEL repository on Rocky Linux 9 (required for htop & stress-ng)
+      ansible.builtin.dnf:
+        name: epel-release
+        state: present
+      when: ansible_facts["os_family"] == "RedHat"
+
+    - name: Install baseline ops packages on Rocky Linux 9
+      ansible.builtin.dnf:
+        name:
+          - htop
+          - curl
+          - git
+          - vim
+          - tar
+          - stress-ng
+          - dnf-utils
+          - open-vm-tools
+          - firewalld
+        state: present
+      when: ansible_facts["os_family"] == "RedHat"
+
+    - name: Install baseline ops packages on Ubuntu 24.04
+      ansible.builtin.apt:
+        name:
+          - htop
+          - curl
+          - git
+          - vim
+          - tar
+          - stress-ng
+          - open-vm-tools
+          - ufw
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts["os_family"] == "Debian"
+
+    - name: Ensure open-vm-tools (vmtoolsd) service is enabled and running
+      ansible.builtin.systemd:
+        name: "{{ 'vmtoolsd' if ansible_facts['os_family'] == 'RedHat' else 'open-vm-tools' }}"
+        enabled: true
+        state: started
+
+    # ------------------------------------------------------------------
+    # 2. Prometheus node_exporter (Idempotent systemd installation)
+    # ------------------------------------------------------------------
+    - name: Create dedicated node_exporter system user
+      ansible.builtin.user:
+        name: node_exporter
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Check if node_exporter binary is already installed
+      ansible.builtin.stat:
+        path: "{{ node_exporter_bin }}"
+      register: node_exporter_stat
+
+    - name: Download and install node_exporter
+      when: not node_exporter_stat.stat.exists
+      block:
+        - name: Download node_exporter tarball
+          ansible.builtin.get_url:
+            url: "{{ node_exporter_url }}"
+            dest: "/tmp/node_exporter-{{ node_exporter_ver }}.tar.gz"
+            mode: "0644"
+
+        - name: Extract node_exporter tarball
+          ansible.builtin.unarchive:
+            src: "/tmp/node_exporter-{{ node_exporter_ver }}.tar.gz"
+            dest: "/tmp"
+            remote_src: true
+
+        - name: Copy node_exporter binary into /usr/local/bin
+          ansible.builtin.copy:
+            src: "/tmp/node_exporter-{{ node_exporter_ver }}.{{ node_exporter_arch }}/node_exporter"
+            dest: "{{ node_exporter_bin }}"
+            owner: node_exporter
+            group: node_exporter
+            mode: "0755"
+            remote_src: true
+          notify: Restart node_exporter
+
+        - name: Clean up temporary node_exporter files
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "/tmp/node_exporter-{{ node_exporter_ver }}.tar.gz"
+            - "/tmp/node_exporter-{{ node_exporter_ver }}.{{ node_exporter_arch }}"
+
+    - name: Deploy node_exporter systemd service unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/node_exporter.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Prometheus Node Exporter
+          Wants=network-online.target
+          After=network-online.target
+
+          [Service]
+          User=node_exporter
+          Group=node_exporter
+          Type=simple
+          ExecStart=/usr/local/bin/node_exporter
+          Restart=on-failure
+          RestartSec=5s
+
+          [Install]
+          WantedBy=multi-user.target
+      notify:
+        - Reload systemd
+        - Restart node_exporter
+
+    - name: Ensure node_exporter service is enabled and running
+      ansible.builtin.systemd:
+        name: node_exporter
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    # ------------------------------------------------------------------
+    # 3. Host Firewalls (firewalld on Rocky 9, ufw on Ubuntu 24.04)
+    # ------------------------------------------------------------------
+    - name: Configure firewalld on Rocky Linux 9 (app-rhel)
+      when: ansible_facts["os_family"] == "RedHat"
+      block:
+        - name: Ensure firewalld is enabled and running
+          ansible.builtin.systemd:
+            name: firewalld
+            enabled: true
+            state: started
+
+        - name: Allow SSH, Podman web app (8080), and node_exporter (9100) from lab subnet
+          ansible.posix.firewalld:
+            rich_rule: "rule family=ipv4 source address={{ lab_cidr }} port port={{ item }} protocol=tcp accept"
+            permanent: true
+            immediate: true
+            state: enabled
+          loop:
+            - "22"
+            - "8080"
+            - "9100"
+
+    - name: Configure ufw on Ubuntu 24.04 (ops-ubuntu)
+      when: ansible_facts["os_family"] == "Debian"
+      block:
+        - name: Set UFW default deny incoming
+          community.general.ufw:
+            direction: incoming
+            policy: deny
+
+        - name: Set UFW default allow outgoing
+          community.general.ufw:
+            direction: outgoing
+            policy: allow
+
+        - name: Allow SSH, Grafana (3000), Prometheus (9090), and node_exporter (9100) from lab subnet
+          community.general.ufw:
+            rule: allow
+            proto: tcp
+            src: "{{ lab_cidr }}"
+            port: "{{ item }}"
+          loop:
+            - "22"
+            - "3000"
+            - "9090"
+            - "9100"
+
+        - name: Allow Docker bridge containers (Prometheus) to scrape host node_exporter (9100)
+          community.general.ufw:
+            rule: allow
+            proto: tcp
+            src: "172.16.0.0/12"
+            port: "9100"
+
+        - name: Enable UFW
+          community.general.ufw:
+            state: enabled
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Restart node_exporter
+      ansible.builtin.systemd:
+        name: node_exporter
+        state: restarted

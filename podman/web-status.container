@@ -1,0 +1,21 @@
+# Podman Quadlet unit for rootless NGINX status page on Rocky Linux 9 (app-rhel)
+# Install path: ~/.config/containers/systemd/web-status.container
+# Enable lingering: sudo loginctl enable-linger sysops
+# Apply & start:    systemctl --user daemon-reload && systemctl --user start web-status.service
+
+[Unit]
+Description=Rootless NGINX Web Status Container (linux-ops-lab)
+After=network-online.target
+
+[Container]
+ContainerName=web-status
+Image=docker.io/library/nginx:alpine
+PublishPort=8080:80
+Volume=%h/app-index.html:/usr/share/nginx/html/index.html:ro,Z
+
+[Service]
+Restart=always
+TimeoutStartSec=90
+
+[Install]
+WantedBy=default.target

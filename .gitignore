@@ -1,0 +1,19 @@
+# Local VM files & ISOs (never commit)
+*.iso
+*.vmdk
+*.vmx
+*.vmxf
+*.vmem
+*.vmsn
+*.vmsd
+*.nvram
+*.log
+
+# Ansible retry/temp files
+*.retry
+.vault_pass
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
